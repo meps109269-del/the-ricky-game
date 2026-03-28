@@ -1,0 +1,792 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Crown, Trophy, Coins, Users, Play, Shield, Globe, Wifi, X, Lock, Zap, Star, Map, Edit, Save, LogIn, LayoutGrid, Flame, PackageOpen, ChevronUp } from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import { getFirestore, doc, setDoc, getDoc, onSnapshot, updateDoc } from 'firebase/firestore';
+
+// ==========================================
+// 1. 遊戲設定與全域常數
+// ==========================================
+const MAP_W = 40, MAP_H = 30, TS = 50;
+const MODES = [
+  { id: 'gem_grab', name: '💎 寶石爭奪戰', desc: '收集並持有10顆寶石15秒' },
+  { id: 'bounty', name: '⚔️ 殲滅戰', desc: '擊殺敵人獲得星星' },
+  { id: 'heist', name: '🏦 金庫攻防戰', desc: '摧毀敵方金庫' },
+  { id: 'showdown', name: '🌪️ 荒野決鬥', desc: '毒圈逐漸縮小生存戰' },
+  { id: 'brawl_ball', name: '⚽ 亂鬥足球', desc: '將球踢進敵方球門' }
+];
+
+const GADGETS = [ { id: 'heal', name: '急救包', desc: '恢復 1500 HP' }, { id: 'dash', name: '衝刺', desc: '快速衝刺' }, { id: 'shield', name: '護盾', desc: '減傷 80%' } ];
+const STAR_POWERS = [ { id: 'tough', name: '堅硬盔甲', desc: '殘血減傷 30%' }, { id: 'berserk', name: '狂暴', desc: '殘血裝填加速' }, { id: 'vampire', name: '吸血', desc: '20%吸血' } ];
+const GEARS = [ { id: 'speed', name: '速度威能', desc: '草叢中移速 +15%' }, { id: 'damage', name: '傷害威能', desc: '生命低於50%時傷害 +15%' }, { id: 'shield', name: '護盾威能', desc: '獲得 600 最大生命護盾' } ];
+
+// ==========================================
+// 2. 英雄資料生成
+// ==========================================
+const BASE_BRAWLERS = [
+  { id: 'shelly', name: '雪莉', arch: 'fighter', hp: 3600, spd: 4, hex: '#a855f7', cost: 0, atk: { dmg: 300, rng: 350, rld: 1500, type: 'cone', spr: 0.5, pel: 5, hit: 3 }, sup: { dmg: 320, rng: 400, type: 'cone', spr: 0.8, pel: 9, hit: 9, pierce: true, chargeReq: 1000 }, gadget: 'dash', sp: 'vampire' },
+  { id: 'colt', name: '柯爾特', arch: 'sniper', hp: 2800, spd: 4, hex: '#ef4444', cost: 100, atk: { dmg: 360, rng: 450, rld: 1600, type: 'line', pel: 6, hit: 6 }, sup: { dmg: 320, rng: 600, type: 'line', pel: 12, hit: 12, pierce: true, chargeReq: 1500 }, gadget: 'heal', sp: 'berserk' }
+];
+function generateBrawlers(count) {
+  const generated = []; const archs = ['fighter', 'sniper', 'tank', 'thrower', 'support', 'assassin'];
+  const NAMES = ['暗影','烈焰','冰霜','雷霆','狂風','鋼鐵','毒牙','血月','刺客','戰士','射手','法師','守衛','先鋒'];
+  for (let i = 0; i < count; i++) {
+    const arch = archs[i % archs.length];
+    const b = { id: `gen_${i}`, name: `${NAMES[Math.floor(Math.random()*NAMES.length)]}${NAMES[Math.floor(Math.random()*NAMES.length)]}`, arch, hex: `#${Math.floor(Math.random()*16777215).toString(16).padStart(6,'0')}`, cost: 150 + Math.floor(Math.random() * 8)*100 };
+    if(arch==='tank') { b.hp=5500; b.spd=4.2; b.atk={dmg:450, rng:200, rld:1000, type:'melee', pel:3, aoe:50}; b.sup={dmg:800, rng:300, type:'throw', aoe:150, chargeReq:1500}; }
+    else if(arch==='sniper') { b.hp=2500; b.spd=3.8; b.atk={dmg:900, rng:600, rld:1800, type:'line', pel:1}; b.sup={dmg:1500, rng:800, type:'line', pel:1, pierce:true, chargeReq:1800}; }
+    else if(arch==='thrower') { b.hp=2600; b.spd=3.5; b.atk={dmg:800, rng:450, rld:2000, type:'throw', aoe:90}; b.sup={dmg:1200, rng:500, type:'throw', aoe:180, chargeReq:1600}; }
+    else if(arch==='support') { b.hp=3800; b.spd=4.0; b.atk={dmg:600, rng:400, rld:1500, type:'cone', spr:1.2, pel:1}; b.sup={dmg:-1000, rng:400, type:'heal_aura', chargeReq:1200}; }
+    else if(arch==='assassin') { b.hp=3000; b.spd=4.8; b.atk={dmg:700, rng:250, rld:1200, type:'dash', pel:2}; b.sup={dmg:1000, rng:400, type:'dash', chargeReq:1400}; }
+    else { b.hp=3500; b.spd=4.0; b.atk={dmg:400, rng:400, rld:1400, type:'cone', spr:0.6, pel:4}; b.sup={dmg:500, rng:500, type:'cone', spr:1.0, pel:6, chargeReq:1500}; }
+    b.gadget = GADGETS[Math.floor(Math.random() * GADGETS.length)].id; b.sp = STAR_POWERS[Math.floor(Math.random() * STAR_POWERS.length)].id;
+    generated.push(b);
+  }
+  return [...BASE_BRAWLERS, ...generated];
+}
+const BRAWLERS = generateBrawlers(78);
+
+// ==========================================
+// 3. Firebase 設定與資料結構
+// ==========================================
+let fbApp, fbAuth, fbDb;
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-brawl-pro-id';
+if (typeof __firebase_config !== 'undefined') {
+  try { fbApp = initializeApp(JSON.parse(__firebase_config)); fbAuth = getAuth(fbApp); fbDb = getFirestore(fbApp); } catch (e) { console.error(e); }
+}
+
+const defaultInfo = {
+  trophies: 0, coins: 500, unlocked: ['shelly'], myBrawlerId: 'shelly', team: 0, customMaps: [],
+  brawlerTrophies: { shelly: 0 }, winStreak: 0, gears: { shelly: 'damage' }
+};
+
+// ==========================================
+// 主應用程式 App
+// ==========================================
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [gameState, setGameState] = useState('hub'); 
+  const [room, setRoom] = useState(null);
+  const [info, setInfo] = useState(defaultInfo);
+  const [matchResult, setMatchResult] = useState(null);
+
+  useEffect(() => {
+    if (!fbAuth) return;
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) await signInWithCustomToken(fbAuth, __initial_auth_token);
+      else await signInAnonymously(fbAuth);
+    };
+    initAuth();
+    const unsub = onAuthStateChanged(fbAuth, async u => {
+      setUser(u);
+      if (u) {
+        const docRef = doc(fbDb, 'artifacts', appId, 'users', u.uid, 'userdata', 'progress');
+        const snap = await getDoc(docRef);
+        if (snap.exists()) setInfo({ ...defaultInfo, ...snap.data() }); else await setDoc(docRef, info);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (user && fbDb) {
+      setDoc(doc(fbDb, 'artifacts', appId, 'users', user.uid, 'userdata', 'progress'), info).catch(e=>console.log("Save error", e));
+    }
+  }, [info, user]);
+
+  if (gameState === 'hub') return <Hub user={user} setGameState={setGameState} info={info} setInfo={setInfo} setRoom={setRoom} />;
+  if (gameState === 'map_maker') return <MapMaker user={user} setGameState={setGameState} info={info} setInfo={setInfo} />;
+  if (gameState === 'lobby') return <Lobby user={user} room={room} setRoom={setRoom} setGameState={setGameState} info={info} />;
+  if (gameState === 'arena') return <Arena user={user} room={room} info={info} setGameState={setGameState} onEnd={res => { setMatchResult(res); setGameState('mvp'); }} />;
+  if (gameState === 'mvp') return <MVPScreen result={matchResult} info={info} setInfo={setInfo} setGameState={setGameState} setRoom={setRoom} room={room} />;
+  return null;
+}
+
+// ==========================================
+// 介面：寶物之星 (Starr Drop) 開啟畫面
+// ==========================================
+function StarrDropModal({ onClose, info, setInfo }) {
+  const [step, setStep] = useState(0); // 0-4 taps
+  const [rarityLevel, setRarityLevel] = useState(0); // 0:Rare, 1:SuperRare, 2:Epic, 3:Mythic, 4:Legendary
+  const [reward, setReward] = useState(null);
+
+  const RARITIES = [
+    { name: '稀有', color: '#22c55e', chance: 50 }, { name: '超稀有', color: '#3b82f6', chance: 28 },
+    { name: '史詩', color: '#a855f7', chance: 15 }, { name: '神話', color: '#ef4444', chance: 5 }, { name: '傳奇', color: '#eab308', chance: 2 }
+  ];
+
+  useEffect(() => {
+    // 決定最終稀有度
+    const rand = Math.random() * 100; let sum = 0, finalR = 0;
+    for(let i=0; i<RARITIES.length; i++) { sum += RARITIES[i].chance; if(rand <= sum) { finalR = i; break; } }
+    setRarityLevel(finalR);
+    
+    // 決定獎勵
+    let rw = { type: 'coins', amount: 50 * (finalR+1) };
+    if (finalR >= 3 && Math.random() > 0.5) {
+      const locked = BRAWLERS.filter(b => !info.unlocked.includes(b.id));
+      if (locked.length > 0) rw = { type: 'brawler', brawler: locked[Math.floor(Math.random() * locked.length)] };
+    }
+    setReward(rw);
+  }, []);
+
+  const handleTap = () => {
+    if (step < 4 && step < rarityLevel) setStep(step + 1);
+    else if (step < 5) {
+      setStep(5); // 開啟
+      if (reward.type === 'coins') setInfo(p => ({ ...p, coins: p.coins + reward.amount }));
+      else if (reward.type === 'brawler') setInfo(p => ({ ...p, unlocked: [...p.unlocked, reward.brawler.id] }));
+    } else onClose();
+  };
+
+  const currColor = step < 5 ? RARITIES[Math.min(step, rarityLevel)].color : RARITIES[rarityLevel].color;
+  const currName = step < 5 ? RARITIES[Math.min(step, rarityLevel)].name : RARITIES[rarityLevel].name;
+
+  return (
+    <div className="fixed inset-0 bg-black/90 z-50 flex items-center justify-center flex-col" onClick={handleTap}>
+      <div className="text-white text-3xl font-black mb-8 animate-bounce" style={{color: currColor}}>{step < 5 ? '點擊升級！' : `${currName} 寶物之星！`}</div>
+      
+      {step < 5 ? (
+        <div className="w-48 h-48 rounded-full border-8 shadow-[0_0_50px_currentColor] flex items-center justify-center transition-all duration-300 active:scale-90" style={{borderColor: currColor, color: currColor}}>
+          <Star size={80} fill="currentColor" />
+        </div>
+      ) : (
+        <div className="bg-slate-800 p-8 rounded-3xl border-4 text-center animate-in zoom-in duration-500" style={{borderColor: currColor}}>
+          <h2 className="text-2xl font-bold text-white mb-6">獲得獎勵</h2>
+          {reward.type === 'coins' ? ( <div className="text-5xl font-black text-yellow-400 flex items-center justify-center gap-2"><Coins size={48}/> +{reward.amount}</div> ) : 
+                                     ( <div><div className="w-24 h-24 mx-auto rounded-full border-4 border-yellow-400 mb-4" style={{backgroundColor: reward.brawler.hex}}/><div className="text-3xl font-black text-white">解鎖英雄：{reward.brawler.name}</div></div> )}
+          <div className="mt-8 text-slate-400 animate-pulse">點擊任意處繼續</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ==========================================
+// 介面：大廳 (Hub)
+// ==========================================
+function Hub({ user, setGameState, info, setInfo, setRoom }) {
+  const [joinCode, setJoinCode] = useState('');
+  const [showStarrDrop, setShowStarrDrop] = useState(false);
+  const myBrawler = BRAWLERS.find(b => b.id === info.myBrawlerId) || BRAWLERS[0];
+  const isGoogle = user && !user.isAnonymous;
+  const totalTrophies = Object.values(info.brawlerTrophies || {}).reduce((a,b)=>a+b, 0);
+
+  const buyStarrDrop = () => { if(info.coins >= 100) { setInfo({...info, coins: info.coins - 100}); setShowStarrDrop(true); } else alert('金幣不足'); };
+
+  return (
+    <div className="h-full w-full bg-slate-900 text-white flex flex-col items-center p-4 md:p-6 overflow-y-auto">
+      {showStarrDrop && <StarrDropModal onClose={()=>setShowStarrDrop(false)} info={info} setInfo={setInfo} />}
+      
+      {/* 頂部資訊列 */}
+      <div className="w-full max-w-6xl flex flex-wrap justify-between items-center gap-4 mb-6">
+        <h1 className="text-4xl md:text-5xl font-black text-yellow-400 drop-shadow-[0_4px_0_#b45309] tracking-wider flex items-center gap-2">BRAWL PRO <Zap className="text-purple-500" fill="currentColor"/></h1>
+        <div className="flex gap-2 md:gap-4 flex-wrap items-center">
+          <div className="bg-orange-600/30 px-3 py-2 rounded-xl text-orange-400 border border-orange-600/50 flex items-center gap-2 font-black" title="連勝"><Flame size={18}/> {info.winStreak || 0}</div>
+          <div className="bg-yellow-600/30 px-3 py-2 rounded-xl text-yellow-400 border border-yellow-600/50 flex items-center gap-2 font-bold" title="總獎盃"><Trophy size={18}/> {totalTrophies}</div>
+          <div className="bg-blue-600/30 px-3 py-2 rounded-xl text-blue-400 border border-blue-600/50 flex items-center gap-2 font-bold" title="金幣"><Coins size={18}/> {info.coins}</div>
+          {!isGoogle ? <button onClick={() => signInWithPopup(fbAuth, new GoogleAuthProvider()).catch(()=>alert('Google登入失敗'))} className="bg-white text-slate-900 px-4 py-2 rounded-lg font-bold flex items-center gap-2 hover:bg-slate-200 text-sm"><LogIn size={16}/> 登入存檔</button> :
+                       <button onClick={() => signOut(fbAuth)} className="bg-slate-700 text-white px-3 py-2 rounded-lg font-bold flex items-center gap-2 hover:bg-slate-600 text-sm"><img src={user.photoURL} alt="p" className="w-5 h-5 rounded-full"/> 登出</button>}
+        </div>
+      </div>
+      
+      <div className="bg-slate-800 p-4 md:p-8 rounded-3xl w-full max-w-6xl shadow-2xl border-t-4 border-slate-700 flex flex-col lg:flex-row gap-8">
+        {/* 左側：英雄列表 */}
+        <div className="flex-[3] flex flex-col gap-4 h-[500px]">
+          <div className="flex justify-between items-center">
+             <h2 className="text-2xl font-black flex items-center gap-2"><Users className="text-blue-400"/> 英雄陣容</h2>
+             <button onClick={buyStarrDrop} className="bg-purple-600 text-white font-bold px-4 py-2 rounded-xl border-b-4 border-purple-800 active:border-b-0 active:translate-y-1 flex items-center gap-2 hover:bg-purple-500"><PackageOpen size={18}/> 抽寶物之星 (100 <Coins size={14}/>)</button>
+          </div>
+          <div className="flex-1 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-3 pr-2 custom-scrollbar content-start">
+            {BRAWLERS.map(b => {
+              const isUnl = info.unlocked.includes(b.id); const isSel = info.myBrawlerId === b.id;
+              const bTrophies = (info.brawlerTrophies && info.brawlerTrophies[b.id]) || 0;
+              return (
+                <button key={b.id} onClick={() => isUnl ? setInfo({...info, myBrawlerId: b.id}) : (info.coins>=b.cost && setInfo({...info, coins: info.coins-b.cost, unlocked: [...info.unlocked, b.id], myBrawlerId: b.id}))}
+                  className={`relative p-3 rounded-xl border-b-4 text-left transition-all flex flex-col ${isSel ? 'bg-slate-700 border-yellow-500 shadow-[0_0_15px_rgba(250,204,21,0.3)]' : isUnl ? 'bg-slate-900 border-slate-800' : 'bg-slate-950 border-slate-900 opacity-70'}`}>
+                  {!isUnl && <div className="absolute inset-0 bg-black/60 rounded-xl flex items-center justify-center z-10 font-bold text-yellow-400"><Lock size={16} className="mr-1"/> {b.cost} <Coins size={14}/></div>}
+                  <div className="flex items-center gap-3 w-full">
+                     <div className="w-12 h-12 rounded-full border-2 shrink-0" style={{backgroundColor: b.hex, borderColor:isSel?'#facc15':'#0f172a'}} />
+                     <div className="overflow-hidden">
+                       <div className="font-black text-lg truncate">{b.name}</div>
+                       <div className="text-xs text-yellow-500 font-bold flex items-center"><Trophy size={10} className="mr-1"/> {bTrophies} 杯</div>
+                     </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        
+        {/* 右側：英雄詳情與模式選擇 */}
+        <div className="flex-[2] flex flex-col gap-4">
+          {/* 英雄裝備區 */}
+          <div className="bg-slate-900 p-4 md:p-6 rounded-2xl border border-slate-700 text-center relative overflow-hidden">
+             <div className="absolute top-2 right-2 bg-purple-600/30 text-purple-400 text-xs px-2 py-1 rounded font-bold border border-purple-500/30 flex items-center gap-1"><Zap size={12} fill="currentColor"/> 內建極限威能</div>
+             <div className="w-24 h-24 rounded-full mx-auto border-4 border-slate-800 mb-3 shadow-lg" style={{backgroundColor: myBrawler.hex}}></div>
+             <h3 className="text-3xl font-black mb-1">{myBrawler.name}</h3>
+             <div className="text-yellow-500 font-bold flex items-center justify-center gap-1 mb-4"><Trophy size={16}/> {(info.brawlerTrophies && info.brawlerTrophies[myBrawler.id]) || 0} 杯</div>
+             
+             {/* 強化裝備選擇 */}
+             <div className="bg-slate-800 p-3 rounded-xl border border-slate-700 text-left">
+                <div className="text-sm font-bold text-slate-400 mb-2 flex items-center gap-1"><ChevronUp size={16}/> 選擇強化裝備 (威能)</div>
+                <div className="grid grid-cols-3 gap-2">
+                   {GEARS.map(g => {
+                     const isSelG = (info.gears && info.gears[myBrawler.id]) === g.id || (!info.gears?.[myBrawler.id] && g.id==='damage');
+                     return (
+                       <button key={g.id} onClick={()=>setInfo({...info, gears: {...(info.gears||{}), [myBrawler.id]: g.id}})}
+                         className={`p-2 rounded-lg text-xs font-bold border-2 ${isSelG?'bg-slate-700 border-green-500 text-green-400':'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500'}`} title={g.desc}>
+                         {g.name}
+                       </button>
+                     )
+                   })}
+                </div>
+             </div>
+          </div>
+
+          <button onClick={()=>setGameState('map_maker')} className="w-full bg-indigo-500 text-indigo-950 font-black text-xl p-4 rounded-2xl border-b-4 border-indigo-700 active:border-b-0 active:translate-y-1 flex items-center justify-center gap-2"><Map/> 地圖編輯器 ({info.customMaps?.length||0}/5)</button>
+          <button onClick={()=>{setRoom(null); setGameState('lobby');}} className="w-full bg-green-500 text-green-950 font-black text-xl p-4 rounded-2xl border-b-4 border-green-700 active:border-b-0 active:translate-y-1 flex items-center justify-center gap-2"><Play fill="currentColor" /> 單機遊玩 (含AI)</button>
+          
+          <div className="flex gap-2">
+            <button onClick={async () => {
+              if (!user || !fbDb) return alert('未連接伺服器');
+              const roomId = Math.floor(1000 + Math.random() * 9000).toString();
+              await setDoc(doc(fbDb, 'artifacts', appId, 'public', 'data', 'rooms', roomId), { host: user.uid, mode: 'gem_grab', status: 'waiting', customMap: null, players: { [user.uid]: { name: isGoogle?user.displayName||'玩家':'玩家', brawler: myBrawler.id, team: info.team, ready: true } }, inputs: {}, state: {} });
+              setRoom({ id: roomId, isHost: true }); setGameState('lobby');
+            }} className="flex-[3] bg-blue-500 text-blue-950 font-black text-lg p-3 rounded-xl border-b-4 border-blue-700 active:border-b-0 active:translate-y-1 flex items-center justify-center gap-2"><Globe size={18}/> 創建房間</button>
+            <div className="flex flex-[2] gap-1">
+              <input type="text" placeholder="房號" value={joinCode} onChange={e=>setJoinCode(e.target.value.slice(0,4))} className="w-1/2 bg-slate-900 border-2 border-slate-700 rounded-xl px-2 text-center font-bold outline-none focus:border-purple-500 min-w-0" />
+              <button onClick={async () => {
+                 if (!user || !fbDb || !joinCode) return;
+                 const rRef = doc(fbDb, 'artifacts', appId, 'public', 'data', 'rooms', joinCode); const docSnap = await getDoc(rRef);
+                 if (!docSnap.exists() || docSnap.data().status === 'playing') return alert('房間不存在或遊戲已開始');
+                 await updateDoc(rRef, { [`players.${user.uid}`]: { name: isGoogle?user.displayName||'玩家':'玩家', brawler: myBrawler.id, team: info.team===0?1:0, ready: true } });
+                 setRoom({ id: joinCode, isHost: false }); setGameState('lobby');
+              }} className="w-1/2 bg-purple-500 text-purple-950 font-black text-lg rounded-xl border-b-4 border-purple-700 active:border-b-0 active:translate-y-1">加入</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// 介面：地圖編輯器 (Map Maker)
+// ==========================================
+function MapMaker({ user, setGameState, info, setInfo }) {
+  const [grid, setGrid] = useState(()=>Array(MAP_H).fill().map(()=>Array(MAP_W).fill(0)));
+  const [brush, setBrush] = useState(1);
+  const [mirror, setMirror] = useState('none');
+  const [mode, setMode] = useState('gem_grab');
+  const [mapName, setMapName] = useState('我的自訂地圖');
+  const isPainting = useRef(false);
+
+  const tiles = [
+    {id:0, c:'#d97736', n:'空地'}, {id:1, c:'#334155', n:'牆壁'}, {id:2, c:'#15803d', n:'草叢'}, {id:3, c:'#3b82f6', n:'水池'},
+    {id:4, c:'#93c5fd', n:'藍出生點'}, {id:5, c:'#fca5a5', n:'紅出生點'}, {id:6, c:'#eab308', n:'模式目標'}
+  ];
+
+  const paint = (r, c) => {
+    if(r<0||r>=MAP_H||c<0||c>=MAP_W) return; const newG = [...grid];
+    const apply = (rr,cc) => { newG[rr][cc] = brush; };
+    apply(r,c);
+    if(mirror==='x' || mirror==='xy') apply(r, MAP_W-1-c);
+    if(mirror==='y' || mirror==='xy') apply(MAP_H-1-r, c);
+    if(mirror==='xy') apply(MAP_H-1-r, MAP_W-1-c);
+    setGrid(newG);
+  };
+
+  const saveMap = () => {
+    const maps = info.customMaps || []; if(maps.length >= 5) return alert('最多只能儲存 5 張自訂地圖');
+    setInfo({...info, customMaps: [...maps, { id: Date.now().toString(), name: mapName, mode, grid }]}); alert('儲存成功！'); setGameState('hub');
+  };
+
+  return (
+    <div className="h-full w-full bg-slate-900 text-white flex flex-col p-4">
+      <div className="flex justify-between items-center mb-4">
+        <button onClick={()=>setGameState('hub')} className="bg-slate-700 px-4 py-2 rounded-lg font-bold"><X/></button>
+        <h2 className="text-2xl font-black text-yellow-400 flex items-center gap-2"><Edit/> 地圖編輯器</h2>
+        <button onClick={saveMap} className="bg-green-500 text-green-950 px-6 py-2 rounded-lg font-bold flex items-center gap-2 hover:bg-green-400"><Save/> 儲存地圖</button>
+      </div>
+      <div className="flex gap-4 flex-1 overflow-hidden">
+        <div className="w-48 bg-slate-800 p-4 rounded-2xl border-2 border-slate-700 flex flex-col gap-4 overflow-y-auto">
+           <div><label className="text-sm font-bold text-slate-400">地圖名稱</label><input type="text" value={mapName} onChange={e=>setMapName(e.target.value)} className="w-full bg-slate-900 border border-slate-600 rounded p-2 text-white font-bold mt-1" /></div>
+           <div><label className="text-sm font-bold text-slate-400">遊戲模式</label><select value={mode} onChange={e=>setMode(e.target.value)} className="w-full bg-slate-900 border border-slate-600 rounded p-2 text-white mt-1">{MODES.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></div>
+           <div><label className="text-sm font-bold text-slate-400 block mb-2">筆刷</label><div className="grid grid-cols-2 gap-2">{tiles.map(t=>(<button key={t.id} onClick={()=>setBrush(t.id)} className={`flex flex-col items-center p-2 rounded border-2 ${brush===t.id?'border-yellow-400 bg-slate-700':'border-transparent hover:bg-slate-700'}`}><div className="w-6 h-6 rounded" style={{backgroundColor:t.c}}/><span className="text-[10px] mt-1">{t.n}</span></button>))}</div></div>
+           <div><label className="text-sm font-bold text-slate-400 block mb-2">鏡像模式</label><select value={mirror} onChange={e=>setMirror(e.target.value)} className="w-full bg-slate-900 border border-slate-600 rounded p-2 text-white"><option value="none">無 (自由繪製)</option><option value="x">X軸對稱 (左右)</option><option value="y">Y軸對稱 (上下)</option><option value="xy">XY雙軸對稱</option></select></div>
+           <button onClick={()=>setGrid(Array(MAP_H).fill().map(()=>Array(MAP_W).fill(0)))} className="mt-auto bg-red-500/20 text-red-400 border border-red-500/50 p-2 rounded font-bold hover:bg-red-500/40">清空地圖</button>
+        </div>
+        <div className="flex-1 bg-slate-950 rounded-2xl overflow-auto p-4 flex items-center justify-center border-2 border-slate-800">
+          <div className="grid touch-none" style={{gridTemplateColumns: `repeat(${MAP_W}, 16px)`, gridTemplateRows: `repeat(${MAP_H}, 16px)`}} onPointerDown={()=>isPainting.current=true} onPointerUp={()=>isPainting.current=false} onPointerLeave={()=>isPainting.current=false}>
+            {grid.map((row, r) => row.map((val, c) => (<div key={`${r}-${c}`} onPointerDown={()=>paint(r,c)} onPointerEnter={()=>{if(isPainting.current) paint(r,c)}} className="w-4 h-4 border-[0.5px] border-black/10 box-border" style={{backgroundColor: tiles.find(t=>t.id===val).c}} />)))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// 介面：遊戲大廳 (Lobby)
+// ==========================================
+function Lobby({ user, room, setRoom, setGameState, info }) {
+  const [rData, setRData] = useState({ mode: 'gem_grab', players: {}, customMap: null });
+  const isHost = !room || room.isHost;
+
+  useEffect(() => {
+    if (!room || !user || !fbDb) { setRData(p=>({ ...p, players: { 'local': { name: '你', brawler: info.myBrawlerId, team: info.team, gear: info.gears?.[info.myBrawlerId]||'damage' } } })); return; }
+    const unsub = onSnapshot(doc(fbDb, 'artifacts', appId, 'public', 'data', 'rooms', room.id), snap => { if(snap.exists()) setRData(snap.data()); else { alert('房間已關閉'); setGameState('hub'); }});
+    return () => unsub();
+  }, [room, user]);
+
+  const updateRoom = async (updates) => {
+    if (room && user && isHost) await updateDoc(doc(fbDb, 'artifacts', appId, 'public', 'data', 'rooms', room.id), updates);
+    else if(!room) setRData(p => ({...p, ...updates}));
+  };
+
+  return (
+    <div className="h-full w-full bg-slate-900 text-white flex flex-col items-center p-6 overflow-y-auto">
+      <div className="flex justify-between w-full max-w-5xl mb-6"><button onClick={() => setGameState('hub')} className="bg-slate-700 px-4 py-2 rounded-lg font-bold"><X/></button>{room && <div className="bg-slate-800 px-6 py-2 rounded-xl border-2 border-slate-700 font-mono text-xl text-yellow-400">房號: {room.id}</div>}</div>
+      <div className="flex flex-col lg:flex-row gap-6 w-full max-w-5xl">
+        <div className="flex-[2] flex flex-col gap-4">
+          <div className="bg-slate-800 p-6 rounded-3xl border-t-4 border-slate-700">
+            <h2 className="text-xl font-black mb-4 flex items-center gap-2"><Shield className="text-red-400"/> 遊戲模式</h2>
+            <div className="grid grid-cols-2 gap-3 mb-6">{MODES.map(m => (<button key={m.id} disabled={!isHost || rData.customMap} onClick={() => updateRoom({mode:m.id})} className={`p-3 rounded-xl border-b-4 text-left ${rData.mode === m.id ? 'bg-slate-700 border-purple-500 shadow-[0_0_15px_rgba(168,85,247,0.3)]' : 'bg-slate-900 border-slate-800'} ${isHost&&!rData.customMap?'hover:bg-slate-700':'opacity-50'}`}><div className="font-bold">{m.name}</div></button>))}</div>
+            <h2 className="text-xl font-black mb-4 flex items-center gap-2 text-green-400"><LayoutGrid/> 選擇自訂地圖</h2>
+            <div className="flex gap-2 overflow-x-auto pb-2"><button disabled={!isHost} onClick={()=>updateRoom({customMap:null})} className={`p-2 rounded border-2 whitespace-nowrap ${!rData.customMap?'border-green-400 bg-slate-700':'border-slate-700 bg-slate-900'}`}>官方地圖</button>{info.customMaps?.map(m => (<button key={m.id} disabled={!isHost} onClick={()=>updateRoom({customMap:m.id, mode:m.mode})} className={`p-2 rounded border-2 whitespace-nowrap ${rData.customMap===m.id?'border-green-400 bg-slate-700':'border-slate-700 bg-slate-900'}`}>{m.name}</button>))}</div>
+          </div>
+        </div>
+        <div className="flex-[1] flex flex-col gap-4">
+          <div className="bg-slate-800 p-6 rounded-3xl border-t-4 border-slate-700 flex-1">
+             <h2 className="text-xl font-black mb-2 text-blue-400">藍隊</h2><div className="space-y-1 mb-4">{Object.entries(rData.players||{}).filter(([,v]) => v.team===0).map(([k,v]) => <div key={k} className="bg-blue-900/40 p-2 rounded border border-blue-500/30 text-blue-200">{v.name} ({BRAWLERS.find(b=>b.id===v.brawler)?.name})</div>)}</div>
+             <h2 className="text-xl font-black mb-2 text-red-400">紅隊</h2><div className="space-y-1">{Object.entries(rData.players||{}).filter(([,v]) => v.team===1).map(([k,v]) => <div key={k} className="bg-red-900/40 p-2 rounded border border-red-500/30 text-red-200">{v.name} ({BRAWLERS.find(b=>b.id===v.brawler)?.name})</div>)}</div>
+          </div>
+          {isHost ? ( <button onClick={()=>{updateRoom({ status: 'playing', state: {} }); setGameState('arena');}} className="w-full bg-yellow-400 text-yellow-950 font-black text-2xl p-5 rounded-2xl border-b-8 border-yellow-600 active:border-b-0 active:translate-y-2">開始遊戲</button> ) : 
+                    ( <div className="w-full bg-slate-700 text-slate-400 font-black p-5 rounded-2xl text-center flex justify-center items-center gap-2">{rData.status==='playing'?(setGameState('arena'),'進入中...'):<><Wifi className="animate-pulse"/> 等待房主</>}</div> )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// 核心：戰鬥場景 (Arena) - 加入極限威能與裝備邏輯
+// ==========================================
+function Arena({ user, room, info, setGameState, onEnd }) {
+  const canvasRef = useRef(null);
+  
+  useEffect(() => {
+    const canvas = canvasRef.current; const ctx = canvas.getContext('2d');
+    const W = MAP_W * TS, H = MAP_H * TS;
+    let animId, roomRef = null, isHost = !room || room.isHost, isOnline = !!room, myUid = isOnline ? user.uid : 'local';
+    if (isOnline) roomRef = doc(fbDb, 'artifacts', appId, 'public', 'data', 'rooms', room.id);
+
+    // 控制與輸入 (新增 hc 極限威能)
+    const input = { dx:0, dy:0, ax:0, ay:0, fire:false, sup:false, gad:false, hc:false, last:0 };
+    const keys = {}; const mouse = { x:0, y:0, l:false, r:false }; const cam = { x:0, y:0 };
+    const joys = { m:{act:false,x:0,y:0,ox:0,oy:0,id:null}, a:{act:false,x:0,y:0,ox:0,oy:0,id:null}, s:{act:false,x:0,y:0,ox:0,oy:0,id:null} };
+    
+    // UI 座標佈局更新
+    const getUI = () => {
+      const sx = canvas.width - 140, sy = canvas.height - 140; // Super (右下偏內)
+      return { sx, sy, sr: 60, gx: sx + 30, gy: sy - 100, gr: 35, hx: sx - 80, hy: sy - 70, hr: 40 }; // Gadget(右上), Hypercharge(左上)
+    };
+
+    const handleTouch = (e, type) => {
+      e.preventDefault(); const ui = getUI();
+      for(let t of e.changedTouches) {
+        if(type==='s') {
+          if(t.clientX < canvas.width/2) { joys.m.act=true; joys.m.id=t.identifier; joys.m.ox=joys.m.x=t.clientX; joys.m.oy=joys.m.y=t.clientY; }
+          else if(Math.hypot(t.clientX-ui.sx, t.clientY-ui.sy) < ui.sr*1.5) { joys.s.act=true; joys.s.id=t.identifier; joys.s.ox=joys.s.x=t.clientX; joys.s.oy=joys.s.y=t.clientY; }
+          else if(Math.hypot(t.clientX-ui.gx, t.clientY-ui.gy) < ui.gr*1.5) { input.gad = true; }
+          else if(Math.hypot(t.clientX-ui.hx, t.clientY-ui.hy) < ui.hr*1.5) { input.hc = true; }
+          else { joys.a.act=true; joys.a.id=t.identifier; joys.a.ox=joys.a.x=t.clientX; joys.a.oy=joys.a.y=t.clientY; }
+        } else if(type==='m') {
+          const moveJoy = (j) => { if(t.identifier===j.id){ j.x=t.clientX; j.y=t.clientY; const d=Math.hypot(j.x-j.ox, j.y-j.oy); if(d>50){j.x=j.ox+(j.x-j.ox)/d*50; j.y=j.oy+(j.y-j.oy)/d*50;} } };
+          moveJoy(joys.m); moveJoy(joys.a); moveJoy(joys.s);
+        } else if(type==='e') {
+          if(t.identifier===joys.m.id) { joys.m.act=false; joys.m.id=null; }
+          if(t.identifier===joys.a.id) { if(joys.a.x!==joys.a.ox) input.fire=true; joys.a.act=false; joys.a.id=null; }
+          if(t.identifier===joys.s.id) { if(joys.s.x!==joys.s.ox) input.sup=true; joys.s.act=false; joys.s.id=null; }
+        }
+      }
+    };
+    canvas.addEventListener('touchstart', e=>handleTouch(e,'s'), {passive:false}); canvas.addEventListener('touchmove', e=>handleTouch(e,'m'), {passive:false}); canvas.addEventListener('touchend', e=>handleTouch(e,'e'), {passive:false});
+    window.addEventListener('keydown', e => { keys[e.code] = true; if(e.code==='Space') input.sup=true; if(e.code==='KeyE') input.gad=true; if(e.code==='KeyF') input.hc=true; }); window.addEventListener('keyup', e => keys[e.code] = false);
+    window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; }); window.addEventListener('mousedown', e => { if(e.button===0) mouse.l=true; if(e.button===2) mouse.r=true; }); window.addEventListener('mouseup', e => { if(e.button===0){mouse.l=false; input.fire=true;} if(e.button===2){mouse.r=false; input.sup=true;} }); canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+    // 遊戲引擎狀態
+    let engine = { mode: 'gem_grab', grid: [], time: 180*60, ents: {}, bullets: [], gems: [], stars: [], ball: null, safes: [], items: [], stats: { t0:0, t1:0, myK:0, myD:0 } };
+    let cState = { ents: {} }, sInputs = {};
+
+    const getG = (x,y) => { const c=Math.floor(x/TS), r=Math.floor(y/TS); return (c<0||c>=MAP_W||r<0||r>=MAP_H)?1:engine.grid[r][c]; };
+
+    const initEngine = async () => {
+      let rData = null; if(isOnline) { const snap = await getDoc(roomRef); if(snap.exists()) rData = snap.data(); }
+      engine.mode = rData ? rData.mode : 'gem_grab';
+      
+      let customMapGrid = null;
+      if (rData && rData.customMap) customMapGrid = info.customMaps?.find(m=>m.id===rData.customMap)?.grid;
+      if (!isOnline && info.customMaps?.length > 0 && confirm('是否使用您儲存的自訂地圖？')) customMapGrid = info.customMaps[0].grid;
+      
+      if (customMapGrid) engine.grid = customMapGrid;
+      else engine.grid = Array(MAP_H).fill().map((_,r)=>Array(MAP_W).fill().map((_,c)=>{
+          if(r===0||r===MAP_H-1||c===0||c===MAP_W-1) return 1;
+          if(engine.mode==='gem_grab' && r===MAP_H/2 && c===MAP_W/2) return 6;
+          if(engine.mode==='brawl_ball' && r>10&&r<20 && (c===4||c===MAP_W-5)) return 6;
+          return Math.random()<0.1 ? 1 : Math.random()<0.15 ? 2 : 0;
+      }));
+
+      for(let r=0;r<MAP_H;r++)for(let c=0;c<MAP_W;c++){
+         if(engine.grid[r][c]===6) {
+           engine.grid[r][c] = 0;
+           if(engine.mode==='gem_grab') engine.items.push({type:'mine', x:c*TS+TS/2, y:r*TS+TS/2});
+           if(engine.mode==='heist') { if(c<MAP_W/2) engine.safes.push({team:0, x:c*TS, y:r*TS, hp:40000, max:40000}); else engine.safes.push({team:1, x:c*TS, y:r*TS, hp:40000, max:40000}); }
+         }
+      }
+      if(engine.mode==='gem_grab' && engine.items.length===0) engine.items.push({type:'mine', x:W/2, y:H/2});
+      if(engine.mode==='heist' && engine.safes.length===0) { engine.safes=[{team:0, x:TS*5, y:H/2, hp:40000, max:40000}, {team:1, x:W-TS*5, y:H/2, hp:40000, max:40000}]; }
+      if(engine.mode==='brawl_ball') engine.ball = { x:W/2, y:H/2, vx:0, vy:0, owner:null };
+      if(engine.mode==='bounty') engine.stars.push({x:W/2, y:H/2, center:true});
+
+      const spawnEnt = (id, isB, team, n, bType, gearStr) => {
+        let sx=team===0?TS*3:W-TS*3, sy=H/2+(Math.random()-0.5)*300;
+        const sTiles=[]; for(let r=0;r<MAP_H;r++)for(let c=0;c<MAP_W;c++) if(engine.grid[r][c]===(team===0?4:5)) sTiles.push({x:c*TS+TS/2,y:r*TS+TS/2});
+        if(sTiles.length>0) { const st = sTiles[Math.floor(Math.random()*sTiles.length)]; sx=st.x; sy=st.y; }
+
+        let initMaxHp = bType.hp; let initHp = initMaxHp;
+        if(gearStr === 'shield') initHp += 600; // 護盾裝備給予額外白盾 (實作上直接加在滿血狀態上)
+
+        // 新增 hcC (極限威能充能), hcT (極限威能持續時間), gear (裝備)
+        engine.ents[id] = { id, isBot:isB, team, name:n, b:bType, x:sx, y:sy, rad:18, hp:initHp, maxHp:initMaxHp, spd:bType.spd, color:bType.hex, ammo:3, rld:0, respawn:0, supC:0, gadU:3, shT:0, val: engine.mode==='bounty'?2:0, hcC:0, hcT:0, gear:gearStr };
+      };
+
+      if (isOnline && rData) Object.entries(rData.players).forEach(([uid, p]) => spawnEnt(uid, false, p.team, p.name, BRAWLERS.find(b=>b.id===p.brawler)||BRAWLERS[0], p.gear||'damage'));
+      else spawnEnt('local', false, info.team, isGoogle?user.displayName||'你':'你', BRAWLERS.find(b=>b.id===info.myBrawlerId)||BRAWLERS[0], info.gears?.[info.myBrawlerId]||'damage');
+
+      let t0C=0, t1C=0; Object.values(engine.ents).forEach(e=>{if(e.team===0)t0C++;else t1C++;}); const tMax = engine.mode==='showdown'?5:3;
+      for(let i=t0C; i<tMax; i++) spawnEnt(`bot_0_${i}`, true, 0, `AI`, BRAWLERS[Math.floor(Math.random()*BRAWLERS.length)], 'damage');
+      for(let i=t1C; i<tMax; i++) spawnEnt(`bot_1_${i}`, true, 1, `AI`, BRAWLERS[Math.floor(Math.random()*BRAWLERS.length)], 'damage');
+    };
+
+    let unsubSnap = null;
+    if (isOnline) {
+      if(isHost) initEngine();
+      unsubSnap = onSnapshot(roomRef, snap => {
+        if(!snap.exists()) return; const d = snap.data();
+        if(isHost) sInputs = d.inputs || {};
+        else if(d.state && d.state.ents) {
+           engine.mode = d.mode; engine.grid = d.state.grid || engine.grid; engine.time = d.state.time;
+           engine.bullets = d.state.bullets; engine.gems = d.state.gems; engine.stars = d.state.stars; engine.ball = d.state.ball; engine.safes = d.state.safes; engine.stats = d.state.stats; engine.items = d.state.items;
+           Object.keys(d.state.ents).forEach(id => {
+              if(!cState.ents[id]) cState.ents[id] = {...d.state.ents[id]}; else { cState.ents[id].ox=cState.ents[id].x; cState.ents[id].oy=cState.ents[id].y; }
+              cState.ents[id].tx=d.state.ents[id].x; cState.ents[id].ty=d.state.ents[id].y; cState.ents[id].lerp=0;
+              Object.assign(cState.ents[id], { hp: d.state.ents[id].hp, ammo: d.state.ents[id].ammo, respawn: d.state.ents[id].respawn, supC: d.state.ents[id].supC, shT: d.state.ents[id].shT, gadU: d.state.ents[id].gadU, val: d.state.ents[id].val, hcC: d.state.ents[id].hcC, hcT: d.state.ents[id].hcT });
+           });
+           engine.ents = cState.ents; if(d.status === 'finished') onEnd(d.result);
+        }
+      });
+    } else { initEngine(); }
+
+    const rsCol = (e) => {
+      const c=Math.floor(e.x/TS), r=Math.floor(e.y/TS);
+      for(let i=r-1;i<=r+1;i++)for(let j=c-1;j<=c+1;j++) if(i>=0&&i<MAP_H&&j>=0&&j<MAP_W&&(engine.grid[i][j]===1||engine.grid[i][j]===3)){
+        const tx=Math.max(j*TS,Math.min(e.x,j*TS+TS)), ty=Math.max(i*TS,Math.min(e.y,i*TS+TS)), dx=e.x-tx, dy=e.y-ty, d=Math.hypot(dx,dy);
+        if(d<e.rad) { if(d>0){e.x+=(dx/d)*(e.rad-d); e.y+=(dy/d)*(e.rad-d);} else e.y-=e.rad; }
+      }
+    };
+
+    const update = () => {
+      let dx=0, dy=0, ax=0, ay=0;
+      if(keys['KeyW']) dy-=1; if(keys['KeyS']) dy+=1; if(keys['KeyA']) dx-=1; if(keys['KeyD']) dx+=1;
+      if(joys.m.act) { dx=joys.m.x-joys.m.ox; dy=joys.m.y-joys.m.oy; const d=Math.hypot(dx,dy); dx/=d; dy/=d; }
+      const doF = input.fire, doS = input.sup, doG = input.gad, doHC = input.hc;
+      if(joys.a.act) { ax=joys.a.x-joys.a.ox; ay=joys.a.y-joys.a.oy; } else if(joys.s.act) { ax=joys.s.x-joys.s.ox; ay=joys.s.y-joys.s.oy; } else { ax=mouse.x+cam.x-(engine.ents[myUid]?.x||0); ay=mouse.y+cam.y-(engine.ents[myUid]?.y||0); }
+      
+      if (isOnline && !isHost) {
+        if (Date.now() - input.last > 100 || doF || doS || doG || doHC) { updateDoc(roomRef, { [`inputs.${user.uid}`]: {dx, dy, ax, ay, f:doF, s:doS, g:doG, hc:doHC} }); input.last=Date.now(); input.fire=input.sup=input.gad=input.hc=false; }
+        Object.values(cState.ents).forEach(e => { if(e.lerp<1) { e.lerp+=0.2; e.x=e.ox+(e.tx-e.ox)*e.lerp; e.y=e.oy+(e.ty-e.oy)*e.lerp; } }); return;
+      }
+
+      engine.time--;
+      if(engine.mode==='gem_grab' && engine.time%300===0) engine.items.forEach(i=>{if(i.type==='mine') engine.gems.push({x:i.x,y:i.y,vx:(Math.random()-0.5)*10,vy:(Math.random()-0.5)*10});});
+      
+      Object.values(engine.ents).forEach(ent => {
+        if(ent.respawn > 0) { ent.respawn--; if(ent.respawn<=0) { ent.hp=ent.maxHp+(ent.gear==='shield'?600:0); ent.shT=180; ent.val=engine.mode==='bounty'?2:0; ent.x=ent.team===0?TS*3:W-TS*3; ent.y=H/2+(Math.random()-0.5)*200; } return; }
+        if(ent.rld > 0) { ent.rld-=(ent.b.sp==='berserk'&&ent.hp<ent.maxHp*0.5)?20:16; if(ent.rld<=0 && ent.ammo<3) { ent.ammo++; if(ent.ammo<3) ent.rld=ent.b.atk.rld; } }
+        if(ent.shT > 0) ent.shT--;
+        if(ent.hcT > 0) ent.hcT--; // 極限威能計時遞減
+
+        let cx=0, cy=0, cf=false, cs=false, cg=false, chc=false, ca=0;
+        if(ent.id===myUid) { cx=dx; cy=dy; cf=doF; cs=doS; cg=doG; chc=doHC; ca=Math.atan2(ay,ax); input.fire=input.sup=input.gad=input.hc=false; }
+        else if(ent.isBot) {
+           let tg=null, minD=9999; Object.values(engine.ents).forEach(e=>{ if(e.team!==ent.team && e.hp>0) { const d=Math.hypot(e.x-ent.x,e.y-ent.y); if(d<minD){minD=d;tg=e;} } });
+           if(tg) { ca=Math.atan2(tg.y-ent.y, tg.x-ent.x); if(minD>ent.b.atk.rng*0.8){cx=Math.cos(ca);cy=Math.sin(ca);}else if(minD<ent.b.atk.rng*0.4){cx=-Math.cos(ca);cy=-Math.sin(ca);} if(ent.hcC>=2500)chc=true; if(ent.supC>=1000&&minD<ent.b.sup.rng)cs=true; else if(minD<ent.b.atk.rng&&Math.random()<0.05)cf=true; }
+        } else if(sInputs[ent.id]) { const sInp=sInputs[ent.id]; cx=sInp.dx; cy=sInp.dy; cf=sInp.f; cs=sInp.s; cg=sInp.g; chc=sInp.hc; ca=Math.atan2(sInp.ay, sInp.ax); sInputs[ent.id]={}; }
+
+        // 極限威能開啟
+        if(chc && ent.hcC >= 2500) { ent.hcC = 0; ent.hcT = 300; } // 300 幀 = 5 秒
+
+        // 計算跑速 (包含草叢加速威能 + 極限威能 25%)
+        let curSpd = ent.spd;
+        if(ent.gear === 'speed' && getG(ent.x, ent.y) === 2) curSpd *= 1.15;
+        if(ent.hcT > 0) curSpd *= 1.25;
+
+        if(cx!==0||cy!==0) { const m=Math.hypot(cx,cy); ent.x+=(cx/m)*curSpd; ent.y+=(cy/m)*curSpd; }
+        ent.x = Math.max(ent.rad, Math.min(W-ent.rad, ent.x)); ent.y = Math.max(ent.rad, Math.min(H-ent.rad, ent.y)); rsCol(ent);
+
+        let hasBall = engine.mode==='brawl_ball' && engine.ball && engine.ball.owner===ent.id;
+        if(hasBall) {
+           engine.ball.x = ent.x; engine.ball.y = ent.y;
+           if(cf) { engine.ball.owner=null; engine.ball.vx=Math.cos(ca)*20; engine.ball.vy=Math.sin(ca)*20; ent.ammo--; }
+        } else {
+           if(cg && ent.gadU>0) { ent.gadU--; if(ent.b.gadget==='heal')ent.hp=Math.min(ent.maxHp+(ent.gear==='shield'?600:0),ent.hp+1500); if(ent.b.gadget==='dash'){ent.x+=Math.cos(ca)*150;ent.y+=Math.sin(ca)*150;rsCol(ent);} if(ent.b.gadget==='shield')ent.shT=180; }
+           if(cs && ent.supC>=1000) { fireAtk(ent, ca, true); ent.supC=0; }
+           else if(cf && ent.ammo>0) { fireAtk(ent, ca, false); ent.ammo--; ent.rld=ent.b.atk.rld; }
+        }
+      });
+
+      function fireAtk(ent, a, isSup) {
+        const atk=isSup?ent.b.sup:ent.b.atk; const pel=atk.pel||1, spr=atk.spr||0, sA=a-spr/2, st=pel>1?spr/(pel-1):0;
+        
+        // 傷害計算 (包含半血增傷威能 + 極限威能 25%)
+        let curDmg = atk.dmg;
+        if(ent.gear === 'damage' && ent.hp < ent.maxHp * 0.5) curDmg *= 1.15;
+        if(ent.hcT > 0) curDmg *= 1.25;
+
+        if(atk.type==='dash'){ent.x+=Math.cos(a)*150;ent.y+=Math.sin(a)*150;rsCol(ent);}
+        else if(atk.type==='heal_aura') Object.values(engine.ents).forEach(e=>{if(e.team===ent.team&&Math.hypot(e.x-ent.x,e.y-ent.y)<atk.rng)e.hp=Math.min(e.maxHp+(e.gear==='shield'?600:0),e.hp-curDmg);});
+        else for(let i=0;i<pel;i++){ const ba=pel===1?a:sA+i*st; engine.bullets.push({o:ent.id,t:ent.team,type:atk.type,x:ent.x,y:ent.y,vx:Math.cos(ba)*15,vy:Math.sin(ba)*15,dmg:curDmg,rng:atk.rng,d:0,aoe:atk.aoe||50,p:atk.pierce,h:[],sx:ent.x,sy:ent.y,tx:ent.x+Math.cos(ba)*atk.rng,ty:ent.y+Math.sin(ba)*atk.rng,pr:0}); }
+      }
+
+      for (let i=engine.bullets.length-1; i>=0; i--) {
+        const b = engine.bullets[i];
+        if(b.type==='throw') { b.pr+=0.03; if(b.pr>=1){ Object.values(engine.ents).forEach(e=>{if(e.hp>0&&e.team!==b.t&&Math.hypot(e.x-b.tx,e.y-b.ty)<b.aoe) aDmg(e,b.dmg,engine.ents[b.o]);}); engine.bullets.splice(i,1); } continue; }
+        b.x+=b.vx; b.y+=b.vy; b.d+=Math.hypot(b.vx,b.vy); if(b.d>b.rng||getG(b.x,b.y)===1){engine.bullets.splice(i,1);continue;}
+        let hit=false;
+        for(let eid in engine.ents){const e=engine.ents[eid]; if(e.hp>0&&e.team!==b.t&&!b.h.includes(eid)&&Math.hypot(e.x-b.x,e.y-b.y)<e.rad+10){aDmg(e,b.dmg,engine.ents[b.o]); if(b.p)b.h.push(eid); else{hit=true;break;}}}
+        if(engine.mode==='heist'&&!hit)for(let s of engine.safes)if(s.team!==b.t&&Math.hypot(s.x-b.x,s.y-b.y)<50){s.hp-=b.dmg;hit=true;break;}
+        if(hit)engine.bullets.splice(i,1);
+      }
+
+      function aDmg(tg, dmg, att) {
+         let fd = dmg; 
+         if(tg.shT>0) fd*=0.2; 
+         if(tg.hcT>0) fd*=0.75; // 極限威能 25% 減傷
+         if(tg.b.sp==='tough'&&tg.hp<tg.maxHp*0.4) fd*=0.7; 
+         
+         tg.hp-=fd;
+         if(att) { 
+           if(att.id===myUid){engine.stats.myD+=fd; if(tg.hp<=0)engine.stats.myK++;} 
+           att.supC=Math.min(1000,att.supC+fd); 
+           att.hcC=Math.min(2500,att.hcC+fd); // 極限威能充能，需求量是原本的 2.5 倍
+           if(att.b.sp==='vampire')att.hp=Math.min(att.maxHp+(att.gear==='shield'?600:0),att.hp+fd*0.2); 
+         }
+      }
+
+      Object.values(engine.ents).forEach(e => {
+         if(e.hp<=0 && e.respawn===0) {
+            e.respawn = engine.mode==='showdown'?Infinity:180;
+            if(engine.mode==='bounty') { if(e.team===0) engine.stats.t1+=e.val; else engine.stats.t0+=e.val; engine.stars.push({x:e.x, y:e.y, center:false}); }
+            if(engine.mode==='brawl_ball' && engine.ball && engine.ball.owner===e.id) engine.ball.owner=null;
+            if(e.val && engine.mode==='gem_grab') { for(let i=0;i<e.val;i++) engine.gems.push({x:e.x, y:e.y, vx:(Math.random()-0.5)*10, vy:(Math.random()-0.5)*10}); e.val=0; }
+            if(engine.mode==='bounty') e.val = 2;
+         }
+      });
+
+      if (engine.mode==='gem_grab') {
+        engine.stats.t0 = engine.stats.t1 = 0; Object.values(engine.ents).forEach(e=>{if(e.hp>0){if(e.team===0)engine.stats.t0+=e.val||0; else engine.stats.t1+=e.val||0;}});
+        for(let i=engine.gems.length-1; i>=0; i--) { let g=engine.gems[i]; g.x+=g.vx; g.y+=g.vy; g.vx*=0.9; g.vy*=0.9; if(getG(g.x,g.y)===1){g.vx*=-1;g.vy*=-1;}
+          for(let eid in engine.ents){const e=engine.ents[eid]; if(e.hp>0&&Math.hypot(e.x-g.x,e.y-g.y)<e.rad+15){e.val=(e.val||0)+1; engine.gems.splice(i,1); break;}}
+        }
+        if(engine.stats.t0>=10 || engine.stats.t1>=10) { if(!engine.cd) engine.cd=15*60; engine.cd--; if(engine.cd<=0) endGame(engine.stats.t0>engine.stats.t1?0:1); } else engine.cd=null;
+      }
+      if (engine.mode==='bounty') {
+        for(let i=engine.stars.length-1; i>=0; i--) {
+          let s = engine.stars[i];
+          for(let eid in engine.ents){const e=engine.ents[eid]; if(e.hp>0&&Math.hypot(e.x-s.x,e.y-s.y)<e.rad+15){ if(s.center){if(e.team===0)engine.stats.t0++;else engine.stats.t1++;} e.val=Math.min(7, e.val+1); engine.stars.splice(i,1); break;}}
+        }
+      }
+      if (engine.mode==='brawl_ball' && engine.ball) {
+        if(!engine.ball.owner) {
+          engine.ball.x+=engine.ball.vx; engine.ball.y+=engine.ball.vy; engine.ball.vx*=0.95; engine.ball.vy*=0.95;
+          if(getG(engine.ball.x,engine.ball.y)===1){engine.ball.vx*=-1;engine.ball.vy*=-1;}
+          engine.ball.x = Math.max(10, Math.min(W-10, engine.ball.x)); engine.ball.y = Math.max(10, Math.min(H-10, engine.ball.y));
+          if(engine.ball.x < TS) { engine.stats.t1++; resetBall(); } else if(engine.ball.x > W-TS) { engine.stats.t0++; resetBall(); }
+          if(Math.hypot(engine.ball.vx,engine.ball.vy)<5) { for(let eid in engine.ents){const e=engine.ents[eid];if(e.hp>0&&Math.hypot(e.x-engine.ball.x,e.y-engine.ball.y)<e.rad+10){engine.ball.owner=eid;break;}} }
+        }
+        if(engine.stats.t0>=2) endGame(0); if(engine.stats.t1>=2) endGame(1);
+      }
+      if (engine.mode==='heist') { if(engine.safes[0].hp<=0) endGame(1); if(engine.safes[1].hp<=0) endGame(0); }
+
+      if (engine.time <= 0) { if(engine.stats.t0 > engine.stats.t1) endGame(0); else if(engine.stats.t1 > engine.stats.t0) endGame(1); else endGame(-1); }
+
+      if (isOnline && isHost && engine.time % 3 === 0) {
+         const syncState = { time:engine.time, stats:engine.stats, bullets:engine.bullets, gems:engine.gems, stars:engine.stars, ball:engine.ball, safes:engine.safes, items:engine.items, grid:engine.grid, ents:{} };
+         Object.entries(engine.ents).forEach(([k,v]) => { syncState.ents[k] = { x:Math.round(v.x), y:Math.round(v.y), hp:Math.round(v.hp), ammo:v.ammo, respawn:v.respawn, supC:v.supC, gadU:v.gadU, shT:v.shT, val:v.val, hcC:v.hcC, hcT:v.hcT }; });
+         updateDoc(roomRef, { state: syncState });
+      }
+    };
+
+    const resetBall = () => { engine.ball.x=W/2; engine.ball.y=H/2; engine.ball.vx=0; engine.ball.vy=0; engine.ball.owner=null; Object.values(engine.ents).forEach(e=>{e.x=e.team===0?TS*3:W-TS*3;e.y=H/2+(Math.random()-0.5)*200;}); };
+    const endGame = async (winTeam) => {
+       const myE = engine.ents[myUid]; const isWin = winTeam === (myE?myE.team:0); const res = { result: isWin?'Victory':'Defeat', stats: engine.stats };
+       if (isOnline && isHost) await updateDoc(roomRef, { status: 'finished', result: res }); if (!isOnline) onEnd(res);
+    };
+
+    const draw = () => {
+      canvas.width = window.innerWidth; canvas.height = window.innerHeight; ctx.fillStyle = '#1e1b4b'; ctx.fillRect(0,0,canvas.width,canvas.height);
+      const myE = engine.ents[myUid]; const myTeam = myE ? myE.team : 0;
+      if(myE) { cam.x += (myE.x - canvas.width/2 - cam.x)*0.1; cam.y += (myE.y - canvas.height/2 - cam.y)*0.1; }
+      ctx.save(); ctx.translate(-cam.x, -cam.y);
+      
+      ctx.fillStyle = engine.mode==='showdown'?'#b45309':'#d97736'; ctx.fillRect(0,0,W,H);
+      for(let r=0;r<MAP_H;r++)for(let c=0;c<MAP_W;c++){
+         const v = engine.grid[r][c];
+         if(v===1) { ctx.fillStyle='#334155'; ctx.fillRect(c*TS,r*TS,TS,TS); ctx.fillStyle='#475569'; ctx.fillRect(c*TS,r*TS-10,TS,TS); }
+         else if(v===2) { ctx.fillStyle='#15803d'; ctx.fillRect(c*TS,r*TS,TS,TS); }
+         else if(v===3) { ctx.fillStyle='#3b82f6'; ctx.fillRect(c*TS,r*TS,TS,TS); }
+         else if(v===4) { ctx.fillStyle='rgba(59,130,246,0.2)'; ctx.fillRect(c*TS,r*TS,TS,TS); }
+         else if(v===5) { ctx.fillStyle='rgba(239,68,68,0.2)'; ctx.fillRect(c*TS,r*TS,TS,TS); }
+      }
+
+      if(engine.mode==='gem_grab') {
+        engine.items.forEach(i=>{ if(i.type==='mine') { ctx.fillStyle='#1e293b'; ctx.fillRect(i.x-20, i.y-20, 40, 40); ctx.fillStyle='#a855f7'; ctx.beginPath(); ctx.arc(i.x,i.y,10,0,Math.PI*2); ctx.fill(); }});
+        engine.gems.forEach(g => { ctx.fillStyle='#a855f7'; ctx.beginPath(); ctx.arc(g.x,g.y,8,0,Math.PI*2); ctx.fill(); });
+      }
+      else if(engine.mode==='bounty') { engine.stars.forEach(s => { ctx.fillStyle=s.center?'#3b82f6':'#eab308'; ctx.beginPath(); ctx.arc(s.x,s.y,10,0,Math.PI*2); ctx.fill(); }); }
+      else if(engine.mode==='brawl_ball' && engine.ball) { if(!engine.ball.owner){ ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(engine.ball.x,engine.ball.y,12,0,Math.PI*2); ctx.fill(); ctx.strokeStyle='#000'; ctx.stroke(); } }
+      else if(engine.mode==='heist') { engine.safes.forEach(s => { ctx.fillStyle=s.team===myTeam?'#3b82f6':'#ef4444'; ctx.fillRect(s.x-30,s.y-30,60,60); ctx.fillStyle='#fff'; ctx.font='bold 16px Arial'; ctx.fillText(Math.floor(s.hp/s.max*100)+'%', s.x-15, s.y); }); }
+
+      engine.bullets.forEach(b => { const rx=b.type==='throw'?b.sx+(b.tx-b.sx)*b.pr:b.x, ry=b.type==='throw'?b.sy+(b.ty-b.sy)*b.pr-Math.sin(b.pr*Math.PI)*100:b.y; ctx.fillStyle=b.type==='throw'?'#22c55e':(b.t===myTeam?'#60a5fa':'#f87171'); ctx.beginPath(); ctx.arc(rx,ry,b.type==='throw'?10:6,0,Math.PI*2); ctx.fill(); });
+
+      Object.values(engine.ents).forEach(e => {
+         if(e.respawn>0) return; const isA = e.team === myTeam, cm = isA?'#3b82f6':'#ef4444';
+         
+         // 極限威能腳下特效
+         if(e.hcT > 0) {
+            ctx.fillStyle = `rgba(168,85,247,${0.3 + Math.sin(Date.now()/50)*0.2})`; ctx.beginPath(); ctx.ellipse(e.x, e.y+e.rad, e.rad*1.8, e.rad*0.9, 0, 0, Math.PI*2); ctx.fill();
+         }
+         
+         ctx.fillStyle = isA?'rgba(59,130,246,0.3)':'rgba(239,68,68,0.3)'; ctx.beginPath(); ctx.ellipse(e.x, e.y+e.rad*0.8, e.rad*1.2, e.rad*0.6, 0, 0, Math.PI*2); ctx.fill(); ctx.strokeStyle = cm; ctx.lineWidth=2; ctx.stroke();
+         if(e.shT > 0) { ctx.strokeStyle='#eab308'; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(e.x, e.y, e.rad+5, 0, Math.PI*2); ctx.stroke(); }
+         
+         // 極限威能身體發紫光
+         ctx.fillStyle='#1e293b'; ctx.beginPath(); ctx.arc(e.x, e.y, e.rad, 0, Math.PI*2); ctx.fill();
+         ctx.fillStyle=e.hcT>0 ? '#d8b4fe' : e.color; ctx.beginPath(); ctx.arc(e.x, e.y-8, e.rad*0.9, 0, Math.PI*2); ctx.fill(); ctx.strokeStyle=e.hcT>0?'#9333ea':'#000'; ctx.lineWidth=e.hcT>0?2:1; ctx.stroke();
+         
+         ctx.fillStyle='#000'; ctx.fillRect(e.x-20, e.y-e.rad-20, 40, 6); 
+         ctx.fillStyle=cm; ctx.fillRect(e.x-20, e.y-e.rad-20, 40*(e.hp/(e.maxHp+(e.gear==='shield'?600:0))), 6);
+         
+         // 裝備圖示 (如果有白盾)
+         if(e.gear === 'shield' && e.hp > e.maxHp) { ctx.fillStyle='rgba(255,255,255,0.8)'; ctx.fillRect(e.x-20, e.y-e.rad-20, 40*((e.hp-e.maxHp)/600), 6); }
+         
+         ctx.fillStyle=isA?'#93c5fd':'#fca5a5'; ctx.font='bold 11px Arial'; ctx.textAlign='center'; ctx.fillText(e.name, e.x, e.y-e.rad-25);
+         
+         if(engine.mode==='gem_grab' && e.val>0) { ctx.fillStyle='#a855f7'; ctx.font='bold 14px Arial'; ctx.fillText(`💎${e.val}`, e.x, e.y-e.rad-35); }
+         if(engine.mode==='bounty') { ctx.fillStyle='#eab308'; ctx.font='bold 14px Arial'; ctx.fillText(`⭐${e.val||2}`, e.x, e.y-e.rad-35); }
+         if(engine.mode==='brawl_ball' && engine.ball?.owner===e.id) { ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(e.x, e.y-e.rad-35, 8, 0, Math.PI*2); ctx.fill(); ctx.stroke(); }
+      });
+
+      if(myE && myE.hp>0 && (mouse.l||mouse.r||joys.a.act||joys.s.act)) {
+         const isS = mouse.r || joys.s.act, a = Math.atan2(joys.a.act?joys.a.y-joys.a.oy:(joys.s.act?joys.s.y-joys.s.oy:mouse.y+cam.y-myE.y), joys.a.act?joys.a.x-joys.a.ox:(joys.s.act?joys.s.x-joys.s.ox:mouse.x+cam.x-myE.x)), atk = isS?myE.b.sup:myE.b.atk; 
+         ctx.fillStyle = isS?'rgba(250,204,21,0.3)':'rgba(255,255,255,0.2)'; ctx.strokeStyle = isS?'#facc15':'#fff';
+         if(atk.type==='cone'||atk.type==='melee') { ctx.beginPath(); ctx.moveTo(myE.x,myE.y); ctx.arc(myE.x,myE.y, atk.rng, a-(atk.spr||0.8)/2, a+(atk.spr||0.8)/2); ctx.lineTo(myE.x,myE.y); ctx.fill(); }
+         else if(atk.type==='line') { ctx.save(); ctx.translate(myE.x,myE.y); ctx.rotate(a); ctx.fillRect(0,-10,atk.rng,20); ctx.restore(); }
+         else if(atk.type==='throw') { const d=Math.min(atk.rng, Math.hypot(joys.a.act?joys.a.x-joys.a.ox:mouse.x+cam.x-myE.x, joys.a.act?joys.a.y-joys.a.oy:mouse.y+cam.y-myE.y)); ctx.beginPath(); ctx.arc(myE.x+Math.cos(a)*d, myE.y+Math.sin(a)*d, atk.aoe||50, 0, Math.PI*2); ctx.stroke(); }
+      }
+      ctx.restore();
+
+      ctx.fillStyle='rgba(0,0,0,0.7)'; ctx.fillRect(canvas.width/2-100, 0, 200, 40); ctx.font='bold 24px Arial'; ctx.textAlign='center';
+      if (engine.mode==='gem_grab') { ctx.fillStyle='#3b82f6'; ctx.fillText(`💎 ${engine.stats.t0}`, canvas.width/2-50, 28); ctx.fillStyle='#ef4444'; ctx.fillText(`${engine.stats.t1} 💎`, canvas.width/2+50, 28); }
+      else if (engine.mode==='bounty') { ctx.fillStyle='#3b82f6'; ctx.fillText(`⭐ ${engine.stats.t0}`, canvas.width/2-50, 28); ctx.fillStyle='#ef4444'; ctx.fillText(`${engine.stats.t1} ⭐`, canvas.width/2+50, 28); }
+      else if (engine.mode==='brawl_ball') { ctx.fillStyle='#3b82f6'; ctx.fillText(`⚽ ${engine.stats.t0}`, canvas.width/2-50, 28); ctx.fillStyle='#ef4444'; ctx.fillText(`${engine.stats.t1} ⚽`, canvas.width/2+50, 28); }
+      else if (engine.mode==='heist') { ctx.fillStyle='#3b82f6'; ctx.fillText(`🏦`, canvas.width/2-50, 28); ctx.fillStyle='#ef4444'; ctx.fillText(`🏦`, canvas.width/2+50, 28); }
+      ctx.fillStyle='#fff'; ctx.font='16px Arial'; ctx.fillText(Math.floor(engine.time/60), canvas.width/2, 25);
+
+      if(myE) {
+         const cx=canvas.width/2, cy=canvas.height-60;
+         for(let i=0; i<3; i++) { ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(cx-100+i*70, cy-15, 60, 10); if(i<myE.ammo) { ctx.fillStyle='#f97316'; ctx.fillRect(cx-100+i*70, cy-15, 60, 10); } else if(i===Math.floor(myE.ammo)) { ctx.fillStyle='#fdba74'; ctx.fillRect(cx-100+i*70, cy-15, 60*(1-myE.rld/myE.b.atk.rld), 10); } }
+         ctx.fillStyle='#000'; ctx.fillRect(cx-100, cy, 200, 20); ctx.fillStyle='#22c55e'; ctx.fillRect(cx-100, cy, 200*(myE.hp/(myE.maxHp+(myE.gear==='shield'?600:0))), 20); ctx.strokeStyle='#fff'; ctx.strokeRect(cx-100, cy, 200, 20);
+         ctx.fillStyle='#000'; ctx.fillRect(cx-100, cy+25, 200, 8); ctx.fillStyle='#eab308'; ctx.fillRect(cx-100, cy+25, 200*(myE.supC/1000), 8);
+      }
+
+      // 虛擬搖桿與按鈕 (加入極限威能按鈕)
+      if(joys.m.act){ ctx.fillStyle='rgba(255,255,255,0.2)'; ctx.beginPath(); ctx.arc(joys.m.ox, joys.m.oy, 50, 0, Math.PI*2); ctx.fill(); ctx.fillStyle='rgba(255,255,255,0.5)'; ctx.beginPath(); ctx.arc(joys.m.x, joys.m.y, 20, 0, Math.PI*2); ctx.fill(); }
+      if(joys.a.act){ ctx.fillStyle='rgba(255,0,0,0.2)'; ctx.beginPath(); ctx.arc(joys.a.ox, joys.a.oy, 50, 0, Math.PI*2); ctx.fill(); ctx.fillStyle='rgba(255,0,0,0.5)'; ctx.beginPath(); ctx.arc(joys.a.x, joys.a.y, 20, 0, Math.PI*2); ctx.fill(); }
+      
+      const ui = getUI();
+      // Super Button
+      ctx.fillStyle = (myE && myE.supC>=1000) ? 'rgba(250,204,21,0.5)' : 'rgba(250,204,21,0.1)'; ctx.beginPath(); ctx.arc(ui.sx, ui.sy, ui.sr, 0, Math.PI*2); ctx.fill(); ctx.strokeStyle='#facc15'; ctx.lineWidth=2; ctx.stroke();
+      if(joys.s.act){ ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(joys.s.x, joys.s.y, 20, 0, Math.PI*2); ctx.fill(); }
+      // Gadget Button
+      ctx.fillStyle = (myE && myE.gadU>0) ? 'rgba(34,197,94,0.6)' : 'rgba(34,197,94,0.2)'; ctx.beginPath(); ctx.arc(ui.gx, ui.gy, ui.gr, 0, Math.PI*2); ctx.fill(); ctx.strokeStyle='#4ade80'; ctx.stroke();
+      ctx.fillStyle='#fff'; ctx.font='bold 14px Arial'; ctx.textAlign='center'; ctx.fillText(myE?.gadU||0, ui.gx, ui.gy+5);
+      // Hypercharge Button
+      const hcRatio = myE ? Math.min(1, myE.hcC / 2500) : 0;
+      ctx.fillStyle = hcRatio >= 1 ? 'rgba(168,85,247,0.8)' : 'rgba(168,85,247,0.2)'; ctx.beginPath(); ctx.arc(ui.hx, ui.hy, ui.hr, 0, Math.PI*2); ctx.fill(); ctx.strokeStyle='#a855f7'; ctx.stroke();
+      if (hcRatio < 1) { ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.beginPath(); ctx.moveTo(ui.hx, ui.hy); ctx.arc(ui.hx, ui.hy, ui.hr, -Math.PI/2 + hcRatio*Math.PI*2, Math.PI*1.5); ctx.fill(); }
+      ctx.fillStyle='#fff'; ctx.font='bold 18px Arial'; ctx.fillText('HC', ui.hx, ui.hy+6);
+    };
+
+    const loop = () => { update(); draw(); animId = requestAnimationFrame(loop); };
+    animId = requestAnimationFrame(loop);
+    return () => { cancelAnimationFrame(animId); if(unsubSnap) unsubSnap(); };
+  }, [user, room, info, setGameState, onEnd]);
+
+  return <canvas ref={canvasRef} className="block w-full h-full bg-black touch-none cursor-crosshair" />;
+}
+
+// ==========================================
+// 介面：結算畫面 (MVP Screen) - 加入角色獨立盃數與連勝
+// ==========================================
+function MVPScreen({ result, info, setInfo, setGameState, setRoom, room }) {
+  const isWin = result?.result === 'Victory';
+  
+  const claim = async () => {
+    // 計算杯數與連勝
+    const baseTrophies = isWin ? 8 : -2;
+    const streakBonus = isWin ? Math.min((info.winStreak || 0), 5) : 0; // 最高連勝+5盃
+    const totalGain = isWin ? baseTrophies + streakBonus : baseTrophies;
+    
+    const newStreak = isWin ? (info.winStreak || 0) + 1 : 0;
+    const curBrawlerTrophies = (info.brawlerTrophies && info.brawlerTrophies[info.myBrawlerId]) || 0;
+    const newBrawlerTrophies = Math.max(0, curBrawlerTrophies + totalGain);
+    
+    // 更新狀態
+    setInfo(p => ({
+      ...p, 
+      coins: p.coins + (isWin ? 30 : 10),
+      winStreak: newStreak,
+      brawlerTrophies: { ...(p.brawlerTrophies || {}), [info.myBrawlerId]: newBrawlerTrophies }
+    }));
+
+    if (room && fbDb && room.isHost) { await updateDoc(doc(fbDb, 'artifacts', appId, 'public', 'data', 'rooms', room.id), { status: 'waiting' }); setGameState('lobby'); } 
+    else if (room) { setGameState('lobby'); } else { setGameState('hub'); }
+  };
+
+  const streakBonus = isWin ? Math.min((info.winStreak || 0), 5) : 0;
+
+  return (
+    <div className="h-full w-full bg-slate-900 flex flex-col items-center justify-center p-4">
+      <div className="z-10 text-center w-full max-w-md bg-slate-800 p-8 rounded-3xl shadow-2xl border-4 border-slate-700">
+        <h1 className={`text-6xl font-black mb-4 ${isWin ? 'text-blue-500' : 'text-red-500'}`}>{isWin ? 'VICTORY' : 'DEFEAT'}</h1>
+        
+        <div className="flex flex-col items-center justify-center gap-2 mb-6">
+           <div className="text-3xl font-black text-white flex items-center gap-2">角色獎盃 {isWin?'+8':'-2'} <Trophy className="text-yellow-400"/></div>
+           {streakBonus > 0 && <div className="text-xl font-black text-orange-400 flex items-center gap-2 animate-pulse"><Flame/> 連勝加成 +{streakBonus}</div>}
+        </div>
+        
+        <div className="text-xl font-black text-yellow-400 mb-6 flex items-center justify-center gap-2">金幣 +{isWin?30:10} <Coins size={24}/></div>
+        
+        <div className="bg-slate-900 p-6 rounded-2xl border border-slate-700 text-left space-y-3 mb-8">
+           <div className="flex justify-between font-bold"><span className="text-slate-400">擊殺數</span><span className="text-white">{result?.stats?.myK||0}</span></div>
+           <div className="flex justify-between font-bold"><span className="text-slate-400">總輸出</span><span className="text-yellow-400">{Math.floor(result?.stats?.myD||0)}</span></div>
+        </div>
+        
+        <button onClick={claim} className="w-full bg-yellow-400 text-yellow-950 font-black text-2xl py-5 rounded-xl hover:brightness-110 active:translate-y-1 shadow-lg">{room ? '返回房間' : '返回大廳'}</button>
+      </div>
+    </div>
+  );
+}
